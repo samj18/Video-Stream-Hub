@@ -1,0 +1,101 @@
+name: Build installers
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            type: exe
+            platform: windows-x86_64
+            icon: build-icons/icon.ico
+            extra: --win-shortcut --win-menu --win-dir-chooser
+          - os: macos-latest
+            type: dmg
+            platform: macosx-arm64
+            icon: build-icons/icon.icns
+            extra: ""
+          - os: ubuntu-latest
+            type: deb
+            platform: linux-x86_64
+            icon: build-icons/icon.png
+            extra: --linux-shortcut
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Turn the JPG logo into .ico (Windows), .icns (Mac) and .png (Linux)
+      - name: Make icons from logo
+        shell: bash
+        run: |
+          pip install pillow
+          mkdir build-icons
+          python - <<'EOF'
+          from PIL import Image
+          im = Image.open("src/main/resources/VideoStreamHubLogo.jpg").convert("RGBA")
+          s = max(im.size)
+          sq = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+          sq.paste(im, ((s - im.width) // 2, (s - im.height) // 2))
+          sq = sq.resize((1024, 1024), Image.LANCZOS)
+          sq.resize((512, 512), Image.LANCZOS).save("build-icons/icon.png")
+          sq.save("build-icons/icon.ico", sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+          sq.save("build-icons/icon.icns")
+          EOF
+
+      # Windows only: jpackage needs the WiX Toolset to make an .exe
+      - name: Install WiX (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install wixtoolset -y --no-progress
+          $wix = (Resolve-Path "C:\Program Files (x86)\WiX Toolset*\bin" | Select-Object -First 1).Path
+          $wix | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Only bundle the FFmpeg natives for this OS (keeps the installer small)
+      - name: Build fat jar
+        shell: bash
+        run: mvn -B clean package -DskipTests -Djavacpp.platform=${{ matrix.platform }}
+
+      - name: Prepare jpackage input
+        shell: bash
+        run: |
+          mkdir dist-input
+          cp target/*.jar dist-input/
+          rm -f dist-input/*.original
+          echo "JAR_NAME=$(ls dist-input)" >> $GITHUB_ENV
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+
+      - name: Run jpackage
+        shell: bash
+        run: |
+          jpackage --input dist-input --name VideoStreamSimulator \
+            --main-jar "$JAR_NAME" \
+            --type ${{ matrix.type }} \
+            --app-version "$VERSION" \
+            --icon "${{ matrix.icon }}" \
+            --dest dist ${{ matrix.extra }}
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
