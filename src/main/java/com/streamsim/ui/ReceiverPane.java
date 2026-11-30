@@ -47,6 +47,8 @@ final class ReceiverPane extends BorderPane {
     private final ComboBox<ReceiveProtocol> protoBox = new ComboBox<>(FXCollections.observableArrayList(ReceiveProtocol.values()));
     private final TextField rtspUrlField = new TextField("rtsp://127.0.0.1:8554/live");
     private final CheckBox tcpBox = new CheckBox("Use TCP transport (more reliable through firewalls / Wi-Fi)");
+    private final CheckBox listenRtspBox = new CheckBox("Wait for a sender to push to this URL (Stream Hub acts as the RTSP server)");
+    private final Label listenHint = new Label();
     private final ComboBox<String> listenBox = new ComboBox<>();
     private final Spinner<Integer> listenPortSpin = new Spinner<>();
     private final TextField genericUrlField = new TextField();
@@ -121,7 +123,19 @@ final class ReceiverPane extends BorderPane {
             status.setText("Stopping...");
         });
 
-        rtspRows = grid(new Label("RTSP URL:"), rtspUrlField, tcpBox);
+        listenHint.setWrapText(true);
+        listenHint.setMaxWidth(520);
+        listenRtspBox.setOnAction(e -> onRtspListenChanged());
+        rtspUrlField.textProperty().addListener((o, a, b) -> onRtspListenChanged());
+        GridPane rtspGrid = new GridPane();
+        rtspGrid.setHgap(8);
+        rtspGrid.setVgap(8);
+        rtspGrid.add(new Label("RTSP URL:"), 0, 0);
+        rtspGrid.add(rtspUrlField, 1, 0);
+        rtspGrid.add(tcpBox, 1, 1);
+        rtspGrid.add(listenRtspBox, 1, 2);
+        rtspGrid.add(listenHint, 1, 3);
+        rtspRows = rtspGrid;
         GridPane rtp = new GridPane();
         rtp.setHgap(8);
         rtp.setVgap(8);
@@ -185,6 +199,7 @@ final class ReceiverPane extends BorderPane {
     }
 
     void initialize() {
+        onRtspListenChanged();
         onProtocolChanged();
     }
 
@@ -252,6 +267,20 @@ final class ReceiverPane extends BorderPane {
 
     // ---------------------------------------------------------------- start / stop
 
+    /** Shows what the sender must run, and that the pull-only TCP option does not apply while listening. */
+    private void onRtspListenChanged() {
+        boolean listen = listenRtspBox.isSelected();
+        tcpBox.setDisable(listen);
+        String url = rtspUrlField.getText() == null ? "" : rtspUrlField.getText().trim();
+        listenHint.setVisible(listen);
+        listenHint.setManaged(listen);
+        listenHint.setText("Start this receiver first, then run on the sending side, for example:\n"
+                + "ffmpeg -f dshow -i video=\"Integrated Camera\" -an -c:v libx264 -preset ultrafast -tune zerolatency"
+                + " -pix_fmt yuv420p -f rtsp -rtsp_transport tcp " + url + "\n"
+                + "The host in the URL is the address this PC listens on (127.0.0.1 = this PC only; use 0.0.0.0 or the PC's IP "
+                + "to accept other PCs). One sender at a time; VLC cannot pull from here - tick Re-send to share it.");
+    }
+
     private void onProtocolChanged() {
         ReceiveProtocol p = protoBox.getValue();
         Ui.setVisible(httpRows, p == ReceiveProtocol.HTTP);
@@ -296,7 +325,8 @@ final class ReceiverPane extends BorderPane {
             }
         }
         ReceiveConfig cfg = new ReceiveConfig(p, url == null ? "" : url, listen, Ui.value(listenPortSpin),
-                tcpBox.isSelected(), reconnectBox.isSelected(), relay);
+                tcpBox.isSelected(), p == ReceiveProtocol.RTSP && listenRtspBox.isSelected(),
+                reconnectBox.isSelected(), relay);
         setRunning(true);
         view.clear();
         resetPlayerBar();
@@ -346,6 +376,7 @@ final class ReceiverPane extends BorderPane {
         startBtn.setDisable(value);
         stopBtn.setDisable(!value);
         protoBox.setDisable(value);
+        listenRtspBox.setDisable(value);
         relayBox.setDisable(value);
         relayEditor.setLocked(value);
     }

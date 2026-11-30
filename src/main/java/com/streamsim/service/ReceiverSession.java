@@ -78,8 +78,12 @@ public final class ReceiverSession {
         if (isRunning()) {
             throw new IllegalStateException(name + " is already running");
         }
-        manager.claimTcpPorts(name, config.relay().stream().filter(OutputConfig::listensOnTcp)
+        List<Integer> tcpPorts = new java.util.ArrayList<>(config.relay().stream().filter(OutputConfig::listensOnTcp)
                 .map(OutputConfig::port).collect(Collectors.toList()));
+        if (config.protocol() == ReceiveProtocol.RTSP && config.rtspListen()) {
+            tcpPorts.add(rtspListenPort(config.url()));      // we are the RTSP server: this port must be free
+        }
+        manager.claimTcpPorts(name, tcpPorts);
         try {
             worker = new Worker(config, listener);
             worker.start();
@@ -87,6 +91,20 @@ public final class ReceiverSession {
             manager.releaseTcpPorts(name);
             throw e;
         }
+    }
+
+    /** The TCP port in an rtsp:// URL (554 when absent). */
+    static int rtspListenPort(String url) {
+        try {
+            int p = java.net.URI.create(url.trim()).getPort();
+            return p > 0 ? p : 554;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Not a valid RTSP URL: " + url);
+        }
+    }
+
+    private boolean listening(ReceiveConfig c) {
+        return c.protocol() == ReceiveProtocol.RTSP && c.rtspListen();
     }
 
     public void setPaused(boolean paused) {
@@ -198,14 +216,20 @@ public final class ReceiverSession {
                         if (cancelled) {
                             break;
                         }
-                        log.warn("Receive error: {}", e.toString());
-                        if (!cfg.autoReconnect()) {
-                            error = e.getMessage() == null ? e.toString() : e.getMessage();
+                        String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                        boolean waitTimeout = listening(cfg) && (msg.contains("-110") || msg.contains("timed out"));
+                        if (!waitTimeout) {
+                            log.warn("Receive error: {}", e.toString());
+                        }
+                        if (!cfg.autoReconnect() && !listening(cfg)) {
+                            error = msg;
                             break;
                         }
-                        listener.onStatus("No stream (" + shorten(e.getMessage()) + ") - retrying...");
+                        listener.onStatus(waitTimeout
+                                ? "Waiting for a sender to publish to " + cfg.url().trim() + " ..."
+                                : "No stream (" + shorten(e.getMessage()) + ") - retrying...");
                     }
-                    if (!cfg.autoReconnect()) {
+                    if (!cfg.autoReconnect() && !listening(cfg)) {
                         break;
                     }
                     sleepInterruptibly(1500);
@@ -251,7 +275,8 @@ public final class ReceiverSession {
             long relayStatsAt = System.nanoTime();
             boolean relayOpen = false;
             try {
-                listener.onStatus("Connecting...");
+                listener.onStatus(listening(cfg)
+                        ? "Waiting for a sender to publish to " + cfg.url().trim() + " ..." : "Connecting...");
                 g.start();
                 final long durationUs = cfg.protocol() == ReceiveProtocol.HTTP ? g.getLengthInTime() : 0;
                 final boolean seekable = durationUs > 0;
@@ -427,7 +452,14 @@ public final class ReceiverSession {
             switch (cfg.protocol()) {
                 case RTSP -> {
                     g = new FFmpegFrameGrabber(cfg.url().trim());
-                    g.setOption("rtsp_transport", cfg.rtspTcp() ? "tcp" : "udp");
+                    if (cfg.rtspListen()) {
+                        // we are the RTSP server: the sender pushes (ANNOUNCE/RECORD); it chooses TCP or UDP itself.
+                        // listen_timeout (seconds) makes the wait end so that Stop is noticed
+                        g.setOption("rtsp_flags", "listen");
+                        g.setOption("listen_timeout", "2");
+                    } else {
+                        g.setOption("rtsp_transport", cfg.rtspTcp() ? "tcp" : "udp");
+                    }
                     g.setOption("allowed_media_types", "video");
                 }
                 case RTP -> {
@@ -460,7 +492,9 @@ public final class ReceiverSession {
                 }
             }
             // low latency + socket timeout (microseconds) so a dead sender never blocks us (or Stop) forever
-            g.setOption("fflags", "nobuffer");
+            if (!cfg.rtspListen()) {
+                g.setOption("fflags", "nobuffer");   // (breaks RTSP listen mode: the stream description arrives by ANNOUNCE)
+            }
             g.setOption("flags", "low_delay");
             g.setOption("timeout", "5000000");
             return g;
