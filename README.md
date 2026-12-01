@@ -124,6 +124,7 @@ Two PCs: sender on PC-A, receiver (or VLC) on PC-B using PC-A's IP. Open the fir
 `src/main/resources/app.css`: background `#061228`, buttons `#5b3df5` (hover `#7358ff`). Change the colours in that one file.
 
 ## Notes
+* WebRTC receive latency: the decoder thread only copies each frame; colour conversion, the preview and re-sending run on their own threads and always work on the newest frame, so a slow PC drops frames instead of falling behind. The preview is drawn at most 960 px wide (1280 px while re-sending). For the lowest delay also set the sender's Resolution to 1280x720 or lower - libwebrtc encodes every viewer separately on the sender's CPU.
 * WebRTC / firewall: the viewer page needs TCP 8080; the media itself flows over UDP on ephemeral ports chosen by libwebrtc.
 * WebRTC needs `webrtc-java` natives for your OS (downloaded by Maven for the OS you build on). If it fails to load, add the classifier shown in `pom.xml`.
 * Custom `jlink` / `jpackage` runtime images must include the `jdk.httpserver` module (`--add-modules jdk.httpserver`).

@@ -410,13 +410,21 @@ public final class ReceiverSession {
             listener.onStatus("Connecting (WebRTC)...");
             final long[] last = {System.nanoTime()};
             final boolean[] first = {true};
-            // relay state: touched only by the webrtc callback thread, except relayError
+            // Re-sending runs on its own thread and always takes the newest frame, so a slow encoder drops frames
+            // instead of delaying the preview (or the decoder). relayError is the only state shared back.
             final AtomicReference<Throwable> relayError = new AtomicReference<>();
-            final boolean[] relayOpen = {false};
-            final long[] relayStatsAt = {System.nanoTime()};
-            final Frame[] relayFrame = {null};
+            final AtomicReference<FramePixels> relayLatest = new AtomicReference<>();
+            final Object relayLock = new Object();
+            Thread relayThread = null;
+            if (relay != null) {
+                relayThread = new Thread(() -> relayLoop(relay, relayLatest, relayLock, relayError), "webrtc-relay");
+                relayThread.setDaemon(true);
+                relayThread.start();
+            }
+            // preview only: a 960-wide picture is plenty and costs a quarter of the CPU of 1080p; re-sending keeps 1280+
+            final int previewWidth = relay != null ? 1280 : 960;
 
-            try (WhepReceiver r = WhepReceiver.connect(cfg.url().trim(), px -> {
+            try (WhepReceiver r = WhepReceiver.connect(cfg.url().trim(), previewWidth, px -> {
                 last[0] = System.nanoTime();
                 if (first[0]) {
                     first[0] = false;
@@ -424,23 +432,10 @@ public final class ReceiverSession {
                             + (relay != null ? " - re-sending to " + cfg.relay().size() + " output(s)" : ""));
                 }
                 listener.onFrame(px);
-                if (relay != null && relayError.get() == null) {
-                    try {
-                        relayFrame[0] = px.toBgrFrame(relayFrame[0]);
-                        long now = System.nanoTime();
-                        if (!relayOpen[0]) {
-                            relay.openAll(even(px.width()), even(px.height()), 30);
-                            relayOpen[0] = true;
-                        }
-                        if (relay.accept(relayFrame[0], now, listener::onStatus) == 0) {
-                            throw new IOException("All re-sending outputs stopped working (see the output list)");
-                        }
-                        if (now - relayStatsAt[0] >= 1_000_000_000L) {
-                            listener.onOutputs(relay.sample((now - relayStatsAt[0]) / 1e9));
-                            relayStatsAt[0] = now;
-                        }
-                    } catch (Exception e) {
-                        relayError.set(e);
+                if (relay != null) {
+                    relayLatest.set(px);
+                    synchronized (relayLock) {
+                        relayLock.notifyAll();
                     }
                 }
             })) {
@@ -455,6 +450,50 @@ public final class ReceiverSession {
                         throw new IOException("no video for 10 s");
                     }
                 }
+            } finally {
+                if (relayThread != null) {
+                    relayLatest.set(null);
+                    relayThread.interrupt();
+                    relayThread.join(3000);
+                }
+            }
+        }
+
+        /** Re-send worker: opens the outputs on the first frame, then encodes the newest frame each time. */
+        private void relayLoop(OutputGroup relay, AtomicReference<FramePixels> latest, Object lock,
+                               AtomicReference<Throwable> error) {
+            Frame reuse = null;
+            boolean open = false;
+            long statsAt = System.nanoTime();
+            try {
+                while (!cancelled) {
+                    FramePixels px;
+                    synchronized (lock) {
+                        while ((px = latest.getAndSet(null)) == null) {
+                            lock.wait(500);
+                            if (cancelled) {
+                                return;
+                            }
+                        }
+                    }
+                    reuse = px.toBgrFrame(reuse);
+                    long now = System.nanoTime();
+                    if (!open) {
+                        relay.openAll(even(px.width()), even(px.height()), 30);
+                        open = true;
+                    }
+                    if (relay.accept(reuse, now, listener::onStatus) == 0) {
+                        throw new IOException("All re-sending outputs stopped working (see the output list)");
+                    }
+                    if (now - statsAt >= 1_000_000_000L) {
+                        listener.onOutputs(relay.sample((now - statsAt) / 1e9));
+                        statsAt = now;
+                    }
+                }
+            } catch (InterruptedException e) {
+                // stopping
+            } catch (Exception e) {
+                error.set(e);
             }
         }
 

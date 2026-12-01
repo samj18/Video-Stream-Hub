@@ -64,7 +64,8 @@ final class OutputRow extends VBox {
 
         protoBox.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(protoBox, Priority.ALWAYS);
-        HBox line1 = new HBox(8, protoBox, removeBtn);
+        Label protocolLabel = new Label("Protocol:");
+        HBox line1 = new HBox(8,protocolLabel, protoBox, removeBtn);
         line1.setAlignment(Pos.CENTER_LEFT);
         Label portLabel = new Label("Port:");
         for (Label l : new Label[]{hostLabel, portLabel, pathLabel, encoderLabel, bitrateLabel}) {
