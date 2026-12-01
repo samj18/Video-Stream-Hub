@@ -10,12 +10,13 @@ import java.nio.file.Path;
 
 import org.bytedeco.javacv.Frame;
 
-/** The sender's video file served as is (no re-encoding) with HTTP Range support at /video. */
+/** The sender's video file served as is (no re-encoding) with HTTP Range support at /path (default /video). */
 final class HttpFileSink implements OutputSink {
 
     private final OutputConfig cfg;
     private final OutputContext ctx;
     private HttpMediaServer http;
+    private HttpMediaServer.Mount mount;
     private String url;
     private long lastBytes;
 
@@ -39,10 +40,15 @@ final class HttpFileSink implements OutputSink {
         if (!Files.isRegularFile(file)) {
             throw new IOException("HTTP output needs a local file (not a URL): " + file);
         }
-        http = new HttpMediaServer(InetAddress.getByName(cfg.host()), cfg.port());
-        http.serveFile(file);
-        http.start();
-        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/video";
+        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        try {
+            mount = http.mountFile(cfg.path(), file);
+        } catch (RuntimeException e) {
+            ctx.servers().release(http);
+            http = null;
+            throw e;
+        }
+        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/" + cfg.path();
     }
 
     @Override
@@ -52,9 +58,9 @@ final class HttpFileSink implements OutputSink {
 
     @Override
     public OutputInfo info(double secs) {
-        long b = http == null ? 0 : http.bytesServed();
+        long b = mount == null ? 0 : mount.bytesServed();
         OutputInfo i = new OutputInfo(cfg.label(), url, null, 0, (b - lastBytes) * 8 / 1000.0 / secs,
-                http == null ? 0 : http.activeRequests(), "HTTP Range", null);
+                mount == null ? 0 : mount.activeRequests(), "HTTP Range", null);
         lastBytes = b;
         return i;
     }
@@ -62,7 +68,9 @@ final class HttpFileSink implements OutputSink {
     @Override
     public void close() {
         if (http != null) {
-            http.close();
+            http.unmount(mount);
+            ctx.servers().release(http);
+            http = null;
         }
     }
 }

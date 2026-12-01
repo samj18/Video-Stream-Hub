@@ -10,30 +10,65 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * One tiny HTTP server (JDK built-in, no extra dependency) that provides:
+ * One tiny HTTP server (JDK built-in, no extra dependency) on one IP and port. Any number of streams can be
+ * mounted on it, each under its own single-name path, so one address serves several different URLs:
  * <ul>
- *   <li><b>HTTP Range</b> file streaming: {@code GET /video} (and {@code /<file name>}) with 206 partial content</li>
- *   <li><b>WebRTC</b> signalling for browsers: WHEP {@code POST /whep}, and a viewer page at {@code /}</li>
+ *   <li><b>file</b> at {@code /<path>}: a video file with HTTP Range support (206 partial content)</li>
+ *   <li><b>HLS</b> at {@code /<path>/index.m3u8} (+ segments), viewer page at {@code /<path>/}</li>
+ *   <li><b>WebRTC</b>: WHEP {@code POST /<path>/whep}, viewer page at {@code /<path>}</li>
  * </ul>
+ * {@code /} lists what is mounted (or shows the page directly when there is exactly one WebRTC / HLS stream).
  */
 public final class HttpMediaServer implements AutoCloseable {
 
+    /** One mounted stream with its own traffic counters. */
+    public static final class Mount {
+        enum Kind { FILE, HLS, WEBRTC }
+
+        final Kind kind;
+        final String path;
+        final Path file;
+        final Path dir;
+        final WebRtcAnswerer answerer;
+        private final AtomicLong bytes = new AtomicLong();
+        private final AtomicInteger active = new AtomicInteger();
+        private final RangeFileResponder ranges = new RangeFileResponder(bytes);
+
+        private Mount(Kind kind, String path, Path file, Path dir, WebRtcAnswerer answerer) {
+            this.kind = kind;
+            this.path = path;
+            this.file = file;
+            this.dir = dir;
+            this.answerer = answerer;
+        }
+
+        public long bytesServed() {
+            return bytes.get();
+        }
+
+        public int activeRequests() {
+            return active.get();
+        }
+
+        public int viewers() {
+            return answerer == null ? 0 : answerer.viewerCount();
+        }
+    }
+
     private final HttpServer server;
     private final ExecutorService pool;
-    private final AtomicLong bytesServed = new AtomicLong();
-    private final AtomicInteger activeRequests = new AtomicInteger();
-    private final RangeFileResponder ranges = new RangeFileResponder(bytesServed);
+    private final Map<String, Mount> mounts = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
-
-    private volatile Path file;
-    private volatile WebRtcAnswerer webrtc;
-    private volatile Path hlsDir;
 
     public HttpMediaServer(InetAddress bind, int port) throws IOException {
         this.server = HttpServer.create(new InetSocketAddress(bind, port), 64);
@@ -46,19 +81,37 @@ public final class HttpMediaServer implements AutoCloseable {
         this.server.createContext("/", this::route);
     }
 
-    /** Serve this file at /video with Range support. */
-    public void serveFile(Path f) {
-        this.file = f;
+    /** Serves this file at /path with Range support. */
+    public Mount mountFile(String path, Path f) {
+        return add(new Mount(Mount.Kind.FILE, path, f, null, null));
     }
 
-    /** Serve the HLS playlist and segments written into this directory at /hls/ (plus a viewer page at /). */
-    public void serveHls(Path dir) {
-        this.hlsDir = dir;
+    /** Serves the HLS playlist and segments written into this directory at /path/. */
+    public Mount mountHls(String path, Path dir) {
+        return add(new Mount(Mount.Kind.HLS, path, null, dir, null));
     }
 
-    /** Enable the WHEP endpoint and the browser viewer page. */
-    public void enableWebRtc(WebRtcAnswerer answerer) {
-        this.webrtc = answerer;
+    /** Enables the WHEP endpoint /path/whep and the browser viewer page at /path. */
+    public Mount mountWebRtc(String path, WebRtcAnswerer answerer) {
+        return add(new Mount(Mount.Kind.WEBRTC, path, null, null, answerer));
+    }
+
+    private Mount add(Mount m) {
+        if (!m.path.matches("[A-Za-z0-9._-]{1,64}")) {
+            throw new IllegalArgumentException("Not a valid path: " + m.path);
+        }
+        if (mounts.putIfAbsent(m.path, m) != null) {
+            throw new IllegalStateException("URL path /" + m.path + " is already published on this port");
+        }
+        return m;
+    }
+
+    public void unmount(Mount m) {
+        mounts.remove(m.path, m);
+    }
+
+    public boolean isEmpty() {
+        return mounts.isEmpty();
     }
 
     public void start() {
@@ -67,19 +120,6 @@ public final class HttpMediaServer implements AutoCloseable {
 
     public int port() {
         return server.getAddress().getPort();
-    }
-
-    public long bytesServed() {
-        return bytesServed.get();
-    }
-
-    public int activeRequests() {
-        return activeRequests.get();
-    }
-
-    public int viewers() {
-        WebRtcAnswerer w = webrtc;
-        return w == null ? 0 : w.viewerCount();
     }
 
     @Override
@@ -91,9 +131,9 @@ public final class HttpMediaServer implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     private void route(HttpExchange ex) throws IOException {
-        activeRequests.incrementAndGet();
+        Mount counted = null;
         try {
-            // CORS: lets a page from another origin use /video (<video>, fetch with Range) and /whep
+            // CORS: lets a page from another origin use the file (<video>, fetch with Range) and WHEP
             var h = ex.getResponseHeaders();
             h.set("Access-Control-Allow-Origin", "*");
             h.set("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS");
@@ -106,38 +146,51 @@ public final class HttpMediaServer implements AutoCloseable {
                 ex.sendResponseHeaders(204, -1);
                 return;
             }
-            Path f = file;
-            if (path.equals("/whep") || path.startsWith("/whep/")) {
-                whep(ex, method, path);
-            } else if (f != null && (path.equals("/video") || path.equals("/" + f.getFileName()))) {
-                if (!Files.isReadable(f)) {
-                    text(ex, 404, "File not found: " + f);
-                } else {
-                    ranges.serve(ex, f);
-                }
-            } else if (path.startsWith("/hls/") && hlsDir != null) {
-                hls(ex, method, path.substring(5));
-            } else if (hlsDir != null && (path.equals("/") || path.equals("/index.html"))) {
-                byte[] page = Pages.hls().getBytes(StandardCharsets.UTF_8);
-                ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-                ex.sendResponseHeaders(200, method.equals("HEAD") ? -1 : page.length);
-                if (!method.equals("HEAD")) {
-                    ex.getResponseBody().write(page);
-                }
-            } else if (path.equals("/") || path.equals("/index.html")) {
-                if (webrtc == null && f == null) {
-                    text(ex, 404, "Nothing is being published");
-                } else {
-                    byte[] page = Pages.index(webrtc != null, f == null ? null : f.getFileName().toString())
-                            .getBytes(StandardCharsets.UTF_8);
-                    ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-                    ex.sendResponseHeaders(200, method.equals("HEAD") ? -1 : page.length);
-                    if (!method.equals("HEAD")) {
-                        ex.getResponseBody().write(page);
+            if (path.equals("/") || path.equals("/index.html")) {
+                rootPage(ex, method);
+                return;
+            }
+            String rest = path.substring(1);
+            int slash = rest.indexOf('/');
+            String seg = slash < 0 ? rest : rest.substring(0, slash);
+            String tail = slash < 0 ? "" : rest.substring(slash + 1);
+            Mount m = mounts.get(seg);
+            if (m == null) {
+                text(ex, 404, "Not found: /" + seg);
+                return;
+            }
+            counted = m;
+            m.active.incrementAndGet();
+            switch (m.kind) {
+                case FILE -> {
+                    if (tail.isEmpty()) {
+                        if (!Files.isReadable(m.file)) {
+                            text(ex, 404, "File not found: " + m.file);
+                        } else {
+                            m.ranges.serve(ex, m.file);
+                        }
+                    } else if (tail.equals("player")) {
+                        html(ex, method, Pages.file(m.path));
+                    } else {
+                        text(ex, 404, "Not found");
                     }
                 }
-            } else {
-                text(ex, 404, "Not found");
+                case HLS -> {
+                    if (tail.isEmpty() || tail.equals("index.html")) {
+                        html(ex, method, Pages.hls(m.path));
+                    } else {
+                        hls(ex, method, m, tail);
+                    }
+                }
+                case WEBRTC -> {
+                    if (tail.isEmpty() || tail.equals("index.html")) {
+                        html(ex, method, Pages.webrtc(m.path));
+                    } else if (tail.equals("whep") || tail.startsWith("whep/")) {
+                        whep(ex, method, m, tail);
+                    } else {
+                        text(ex, 404, "Not found");
+                    }
+                }
             }
         } catch (RuntimeException e) {
             try {
@@ -145,13 +198,45 @@ public final class HttpMediaServer implements AutoCloseable {
             } catch (IOException ignored) {
             }
         } finally {
-            activeRequests.decrementAndGet();
+            if (counted != null) {
+                counted.active.decrementAndGet();
+            }
             ex.close();
         }
     }
 
+    /** "/": the page itself when only one WebRTC / HLS stream is mounted, otherwise a list of everything. */
+    private void rootPage(HttpExchange ex, String method) throws IOException {
+        List<Mount> all = new ArrayList<>(mounts.values());
+        if (all.isEmpty()) {
+            text(ex, 404, "Nothing is being published");
+            return;
+        }
+        if (all.size() == 1 && all.get(0).kind == Mount.Kind.WEBRTC) {
+            html(ex, method, Pages.webrtc(all.get(0).path));
+        } else if (all.size() == 1 && all.get(0).kind == Mount.Kind.HLS) {
+            html(ex, method, Pages.hls(all.get(0).path));
+        } else {
+            all.sort((a, b) -> a.path.compareTo(b.path));
+            List<Pages.MountView> view = new ArrayList<>();
+            for (Mount m : all) {
+                view.add(new Pages.MountView(m.path, m.kind.name()));
+            }
+            html(ex, method, Pages.directory(view));
+        }
+    }
+
+    private static void html(HttpExchange ex, String method, String page) throws IOException {
+        byte[] b = page.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        ex.sendResponseHeaders(200, method.equals("HEAD") ? -1 : b.length);
+        if (!method.equals("HEAD")) {
+            ex.getResponseBody().write(b);
+        }
+    }
+
     /** HLS: playlist + .ts / .m4s segments from the working directory; never cached (the playlist changes every segment). */
-    private void hls(HttpExchange ex, String method, String name) throws IOException {
+    private void hls(HttpExchange ex, String method, Mount m, String name) throws IOException {
         if (!method.equals("GET") && !method.equals("HEAD")) {
             ex.getResponseHeaders().set("Allow", "GET, HEAD, OPTIONS");
             ex.sendResponseHeaders(405, -1);
@@ -162,7 +247,7 @@ public final class HttpMediaServer implements AutoCloseable {
             text(ex, 404, "Not found");
             return;
         }
-        Path f = hlsDir.resolve(name);
+        Path f = m.dir.resolve(name);
         if (!Files.isRegularFile(f)) {
             text(ex, 404, "Not ready yet: " + name);
             return;
@@ -184,22 +269,17 @@ public final class HttpMediaServer implements AutoCloseable {
         ex.sendResponseHeaders(200, method.equals("HEAD") ? -1 : data.length);
         if (!method.equals("HEAD")) {
             ex.getResponseBody().write(data);
-            bytesServed.addAndGet(data.length);
+            m.bytes.addAndGet(data.length);
         }
     }
 
     /** WHEP (WebRTC-HTTP Egress Protocol): POST an SDP offer, get 201 + SDP answer. */
-    private void whep(HttpExchange ex, String method, String path) throws IOException {
-        WebRtcAnswerer w = webrtc;
-        if (w == null) {
-            text(ex, 404, "WebRTC is not enabled");
-            return;
-        }
+    private void whep(HttpExchange ex, String method, Mount m, String tail) throws IOException {
         if (method.equals("DELETE")) {            // viewer left; the peer is cleaned up by its connection state
             ex.sendResponseHeaders(200, -1);
             return;
         }
-        if (!method.equals("POST") || !path.equals("/whep")) {
+        if (!method.equals("POST") || !tail.equals("whep")) {
             ex.getResponseHeaders().set("Allow", "POST, DELETE, OPTIONS");
             ex.sendResponseHeaders(405, -1);
             return;
@@ -210,12 +290,12 @@ public final class HttpMediaServer implements AutoCloseable {
             return;
         }
         try {
-            String answer = w.answer(offer);
+            String answer = m.answerer.answer(offer);
             byte[] body = answer.getBytes(StandardCharsets.UTF_8);
             var h = ex.getResponseHeaders();
             h.set("Content-Type", "application/sdp");
             String host = ex.getRequestHeaders().getFirst("Host");
-            String id = "/whep/" + Long.toHexString(random.nextLong() & 0xFFFFFFFFFFFFL);
+            String id = "/" + m.path + "/whep/" + Long.toHexString(random.nextLong() & 0xFFFFFFFFFFFFL);
             h.set("Location", host == null ? id : "http://" + host + id);
             ex.sendResponseHeaders(201, body.length);
             ex.getResponseBody().write(body);

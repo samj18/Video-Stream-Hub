@@ -18,17 +18,15 @@ final class OutputsEditor extends VBox {
 
     private final DeviceService devices;
     private final StreamSimProperties props;
-    private final int portOffset;
     private final List<OutputProtocol> allowed;
     private final VBox rows = new VBox(8);
     private final List<OutputRow> list = new ArrayList<>();
     private final Button addBtn = new Button("+ Add output");
 
-    OutputsEditor(DeviceService devices, StreamSimProperties props, int portOffset, List<OutputProtocol> allowed) {
+    OutputsEditor(DeviceService devices, StreamSimProperties props, List<OutputProtocol> allowed) {
         super(8);
         this.devices = devices;
         this.props = props;
-        this.portOffset = portOffset;
         this.allowed = allowed;
         addBtn.setOnAction(e -> addOutput(nextSuggestion()));
         getChildren().addAll(rows, addBtn);
@@ -50,7 +48,7 @@ final class OutputsEditor extends VBox {
 
     void addOutput(OutputProtocol p) {
         OutputRow[] holder = new OutputRow[1];
-        OutputRow row = new OutputRow(this, devices, props, portOffset, allowed, p, () -> {
+        OutputRow row = new OutputRow(devices, props, allowed, p, () -> {
             list.remove(holder[0]);
             rows.getChildren().remove(holder[0]);
         });
@@ -61,34 +59,6 @@ final class OutputsEditor extends VBox {
 
     boolean isEmpty() {
         return list.isEmpty();
-    }
-
-    /**
-     * First free port starting at {@code wanted} for this kind of output. TCP servers (RTSP, HLS, WebRTC, HTTP)
-     * must not share a port; UDP destinations just must not repeat.
-     */
-    int freePort(OutputRow self, OutputProtocol p, int wanted) {
-        boolean tcp = p == OutputProtocol.RTSP || p == OutputProtocol.WEBRTC
-                || p == OutputProtocol.HTTP || p == OutputProtocol.HLS;
-        int port = wanted;
-        boolean clash = true;
-        while (clash && port < 65535) {
-            clash = false;
-            for (OutputRow r : list) {
-                if (r == self) {
-                    continue;
-                }
-                OutputProtocol q = r.protocol();
-                boolean rTcp = q == OutputProtocol.RTSP || q == OutputProtocol.WEBRTC
-                        || q == OutputProtocol.HTTP || q == OutputProtocol.HLS;
-                if (rTcp == tcp && r.port() == port) {
-                    clash = true;
-                    port++;
-                    break;
-                }
-            }
-        }
-        return port;
     }
 
     /** @throws IllegalArgumentException with a message for the user when an output is not valid */

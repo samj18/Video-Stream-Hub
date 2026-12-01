@@ -15,39 +15,36 @@ import javafx.scene.control.SpinnerValueFactory;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** One output: protocol, address, port and (where it applies) RTSP path, encoder and bitrate. */
+/** One output: protocol, address, port and (where it applies) URL path, encoder and bitrate. */
 final class OutputRow extends VBox {
 
-    private final OutputsEditor owner;
     private final DeviceService devices;
     private final StreamSimProperties props;
-    private final int portOffset;
 
     private final ComboBox<OutputProtocol> protoBox = new ComboBox<>();
     private final Label hostLabel = new Label("Bind IP:");
     private final ComboBox<String> hostBox = new ComboBox<>();
     private final Spinner<Integer> portSpin = new Spinner<>();
     private final TextField pathField = new TextField();
-    private final Label pathLabel = new Label("RTSP path:");
+    private final Label pathLabel = new Label("Path:");
     private final ComboBox<VideoEncoder> encoderBox = new ComboBox<>();
     private final Label encoderLabel = new Label("Encoder:");
     private final Spinner<Integer> bitrateSpin = new Spinner<>();
     private final Label bitrateLabel = new Label("kbps:");
     private final Button removeBtn = new Button("Remove");
 
-    OutputRow(OutputsEditor owner, DeviceService devices, StreamSimProperties props, int portOffset,
+    OutputRow(DeviceService devices, StreamSimProperties props,
               List<OutputProtocol> allowed, OutputProtocol initial, Runnable onRemove) {
         super(8);
-        this.owner = owner;
         this.devices = devices;
         this.props = props;
-        this.portOffset = portOffset;
         getStyleClass().add("output-card");
 
         protoBox.setItems(FXCollections.observableArrayList(allowed));
@@ -57,14 +54,16 @@ final class OutputRow extends VBox {
         portSpin.setEditable(true);
         portSpin.setValueFactory(new SpinnerValueFactory.IntegerSpinnerValueFactory(1, 65535, props.rtspPort()));
         portSpin.setPrefWidth(95);
-        pathField.setText(props.rtspPath());
-        pathField.setPrefWidth(110);
+        pathField.setPromptText("path");
+        pathField.setPrefWidth(130);
         encoderBox.setPrefWidth(250);
         bitrateSpin.setEditable(true);
         bitrateSpin.setValueFactory(new SpinnerValueFactory.IntegerSpinnerValueFactory(100, 50_000, props.bitrateKbps(), 100));
         bitrateSpin.setPrefWidth(95);
         removeBtn.setOnAction(e -> onRemove.run());
 
+        protoBox.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(protoBox, Priority.ALWAYS);
         HBox line1 = new HBox(8, protoBox, removeBtn);
         line1.setAlignment(Pos.CENTER_LEFT);
         Label portLabel = new Label("Port:");
@@ -72,13 +71,11 @@ final class OutputRow extends VBox {
             l.setMinWidth(Region.USE_PREF_SIZE);   // never shrink to "P..." when the panel is narrow
         }
         // FlowPane: when the panel is narrow the fields wrap to the next line instead of being squeezed
-        FlowPane line2 = new FlowPane(8, 6, hostLabel, hostBox, portLabel, portSpin);
+        FlowPane line2 = new FlowPane(8, 6, hostLabel, hostBox, portLabel, portSpin, pathLabel, pathField);
         line2.setAlignment(Pos.CENTER_LEFT);
-        FlowPane line3 = new FlowPane(8, 6, pathLabel, pathField);
+        FlowPane line3 = new FlowPane(8, 6, encoderLabel, encoderBox, bitrateLabel, bitrateSpin);
         line3.setAlignment(Pos.CENTER_LEFT);
-        FlowPane line4 = new FlowPane(8, 6, encoderLabel, encoderBox, bitrateLabel, bitrateSpin);
-        line4.setAlignment(Pos.CENTER_LEFT);
-        getChildren().addAll(line1, line2,line3 ,line4);
+        getChildren().addAll(line1, line2, line3);
 
         protoBox.setValue(initial);
         protoBox.setOnAction(e -> onProtocolChanged());
@@ -118,7 +115,8 @@ final class OutputRow extends VBox {
             case RTP, UDP -> props.rtpPort();
             case WEBRTC, HTTP, HLS -> props.httpPort();
         };
-        portSpin.getValueFactory().setValue(owner.freePort(this, p, base + portOffset));
+        portSpin.getValueFactory().setValue(base);                       // always the same default: edit it if you need another
+        pathField.setText(OutputProtocol.defaultPath(p, props.rtspPath()));
 
         VideoEncoder keep = encoderBox.getValue() == null ? VideoEncoder.AUTO : encoderBox.getValue();
         List<VideoEncoder> items = new ArrayList<>();
@@ -130,11 +128,11 @@ final class OutputRow extends VBox {
         encoderBox.setItems(FXCollections.observableArrayList(items));
         encoderBox.setValue(items.contains(keep) ? keep : VideoEncoder.AUTO);
 
-        boolean rtsp = p == OutputProtocol.RTSP;
+        boolean hasPath = p.usesPath();
         boolean encodes = p != OutputProtocol.HTTP && p != OutputProtocol.WEBRTC;   // HTTP = file as is, WebRTC = libwebrtc
         for (javafx.scene.Node n : new javafx.scene.Node[]{pathLabel, pathField}) {
-            n.setVisible(rtsp);
-            n.setManaged(rtsp);
+            n.setVisible(hasPath);
+            n.setManaged(hasPath);
         }
         for (javafx.scene.Node n : new javafx.scene.Node[]{encoderLabel, encoderBox, bitrateLabel, bitrateSpin}) {
             n.setVisible(encodes);
@@ -165,9 +163,13 @@ final class OutputRow extends VBox {
             throw new IllegalArgumentException("Enter an IP address for the " + protoBox.getValue().name() + " output.");
         }
         OutputProtocol p = protoBox.getValue();
-        String path = pathField.getText() == null ? "" : pathField.getText().trim();
-        if (p == OutputProtocol.RTSP && path.isEmpty()) {
-            throw new IllegalArgumentException("Enter an RTSP path (e.g. live).");
+        String path = "";
+        if (p.usesPath()) {
+            path = OutputConfig.cleanPath(pathField.getText());
+            String error = OutputConfig.pathError(p, path);
+            if (error != null) {
+                throw new IllegalArgumentException(error);
+            }
         }
         return new OutputConfig(p, host, port(), path,
                 encoderBox.getValue() == null ? VideoEncoder.AUTO : encoderBox.getValue(), Ui.value(bitrateSpin));

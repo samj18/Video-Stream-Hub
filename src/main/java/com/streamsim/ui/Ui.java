@@ -9,7 +9,6 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.GridPane;
 
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 /** Small helpers shared by the panes. */
@@ -18,17 +17,7 @@ final class Ui {
     static final String CSS = Ui.class.getResource("/app.css").toExternalForm();
     static final Pattern SIZE = Pattern.compile("(\\d+)\\s*[xX]\\s*(\\d+)");
 
-    private static final AtomicInteger PANES = new AtomicInteger();
-
     private Ui() {
-    }
-
-    /**
-     * Default-port shift for each new tab (0, 10, 20 ...): the second sender suggests 8564 instead of 8554,
-     * so two senders can run side by side without the user touching a port.
-     */
-    static int nextPortOffset() {
-        return PANES.getAndIncrement() * 10;
     }
 
     static Label section(String title) {

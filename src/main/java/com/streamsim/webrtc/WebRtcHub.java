@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
  * WebRTC side of the app (library: dev.onvoid.webrtc:webrtc-java 1.0.1) - the ONLY class that touches it.
  *
  * <p>One shared {@link CustomVideo} source is fed with I420 frames; every browser that POSTs an SDP offer to
- * {@code /whep} gets its own {@link Peer} that sends that source (libwebrtc encodes VP8/H.264 and does
+ * {@code /<path>/whep} gets its own {@link Peer} that sends that source (libwebrtc encodes VP8/H.264 and does
  * congestion control per viewer).
  */
 public final class WebRtcHub implements WebRtcAnswerer, AutoCloseable {

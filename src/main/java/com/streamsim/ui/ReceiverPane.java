@@ -21,12 +21,15 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.SpinnerValueFactory;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -55,7 +58,7 @@ final class ReceiverPane extends BorderPane {
     private final TextField httpUrlField = new TextField("http://127.0.0.1:8080/video");
     private final TextField hlsUrlField = new TextField("http://127.0.0.1:8080/hls/index.m3u8");
     private final TextField udpUrlField = new TextField("udp://@:5004");
-    private final TextField whepUrlField = new TextField("http://127.0.0.1:8080/whep");
+    private final TextField whepUrlField = new TextField("http://127.0.0.1:8080/webrtc/whep");
     private final CheckBox reconnectBox = new CheckBox("Auto-reconnect");
     private final Button startBtn = new Button("Start receiving");
     private final Button stopBtn = new Button("Stop");
@@ -72,10 +75,12 @@ final class ReceiverPane extends BorderPane {
     private Node playerBar;
 
     // re-send
-    private final CheckBox relayBox = new CheckBox("Re-send the received video (receive one way, send another)");
+    private final CheckBox relayBox = new CheckBox("Re-send received video");
     private final OutputsEditor relayEditor;
     private final OutputsInfoView relayInfo = new OutputsInfoView(7);
     private Node relayBody;
+    private ScrollPane relayScroll;
+    private SplitPane split;
 
     private Node rtspRows;
     private Node rtpRows;
@@ -96,7 +101,7 @@ final class ReceiverPane extends BorderPane {
                 allowed.add(p);
             }
         }
-        this.relayEditor = new OutputsEditor(devices, props, Ui.nextPortOffset(), allowed);
+        this.relayEditor = new OutputsEditor(devices, props, allowed);
 
         protoBox.setValue(ReceiveProtocol.RTSP);
         protoBox.setOnAction(e -> onProtocolChanged());
@@ -124,7 +129,6 @@ final class ReceiverPane extends BorderPane {
         });
 
         listenHint.setWrapText(true);
-        listenHint.setMaxWidth(520);
         listenRtspBox.setOnAction(e -> onRtspListenChanged());
         rtspUrlField.textProperty().addListener((o, a, b) -> onRtspListenChanged());
         GridPane rtspGrid = new GridPane();
@@ -133,6 +137,9 @@ final class ReceiverPane extends BorderPane {
         rtspGrid.add(new Label("RTSP URL:"), 0, 0);
         rtspGrid.add(rtspUrlField, 1, 0);
         rtspGrid.add(tcpBox, 1, 1);
+        GridPane.setHgrow(rtspUrlField, Priority.ALWAYS);
+        rtspUrlField.setMaxWidth(Double.MAX_VALUE);
+        listenRtspBox.setWrapText(true);
         rtspGrid.add(listenRtspBox, 1, 2);
         rtspGrid.add(listenHint, 1, 3);
         rtspRows = rtspGrid;
@@ -153,9 +160,13 @@ final class ReceiverPane extends BorderPane {
         udpRows = grid(new Label("UDP URL:"), udpUrlField,
                 new Label("udp://@:5004 = listen on port 5004 (any sender); multicast: udp://@239.255.0.1:5004. MPEG-TS, H.264 or H.265."));
         whepRows = grid(new Label("WHEP URL:"), whepUrlField,
-                new Label("Connects to a WebRTC sender that offers WHEP, e.g. a sender's WebRTC output at http://ip:8080/whep."));
+                new Label("Connects to a WebRTC sender that offers WHEP, e.g. a sender's WebRTC output at http://ip:8080/webrtc/whep (<path>/whep)."));
 
-        HBox top = new HBox(10, new Label("Protocol:"), protoBox, reconnectBox, startBtn, stopBtn);
+        // buttons never shrink below their text; the row wraps to a second line when the window is narrow
+        for (Button b : new Button[]{startBtn, stopBtn, playPauseBtn, backBtn, fwdBtn}) {
+            b.setMinWidth(Region.USE_PREF_SIZE);
+        }
+        FlowPane top = new FlowPane(10, 8, new Label("Protocol:"), protoBox, reconnectBox, relayBox, startBtn, stopBtn);
         top.setAlignment(Pos.CENTER_LEFT);
         VBox header = new VBox(10, top, rtspRows, rtpRows, httpRows, hlsRows, udpRows, whepRows, genericRows,
                 new Separator(Orientation.HORIZONTAL));
@@ -170,20 +181,31 @@ final class ReceiverPane extends BorderPane {
             if (relayBox.isSelected() && relayEditor.isEmpty()) {
                 relayEditor.addOutput(OutputProtocol.RTSP);
             }
+            showRelayPanel(relayBox.isSelected());
         });
         VBox body = new VBox(10, Ui.section("Outputs (what this receiver sends out)"), relayEditor,
                 new Label("The video is decoded, then encoded again for each output."), relayInfo);
         relayBody = body;
         Ui.setVisible(relayBody, false);
-        ScrollPane relayScroll = new ScrollPane(new VBox(10, relayBox, body));
+        relayScroll = new ScrollPane(body);
         relayScroll.setFitToWidth(true);
-        relayScroll.setPrefViewportWidth(520);
+        relayScroll.setMinWidth(300);
         relayScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
 
+        // the re-send panel only takes space while "Re-send" is ticked; the divider can be dragged
+        centre.setMinWidth(320);
+        split = new SplitPane(centre);
         setPadding(new Insets(12));
-        setCenter(centre);
-        setRight(relayScroll);
-        BorderPane.setMargin(relayScroll, new Insets(0, 0, 0, 8));
+        setCenter(split);
+    }
+
+    private void showRelayPanel(boolean show) {
+        if (show && !split.getItems().contains(relayScroll)) {
+            split.getItems().add(relayScroll);
+            split.setDividerPositions(0.62);
+        } else if (!show) {
+            split.getItems().remove(relayScroll);
+        }
     }
 
     private static GridPane grid(Label caption, Node field, Node note) {
@@ -192,7 +214,14 @@ final class ReceiverPane extends BorderPane {
         g.setVgap(8);
         g.add(caption, 0, 0);
         g.add(field, 1, 0);
+        GridPane.setHgrow(field, Priority.ALWAYS);              // the URL box follows the panel width
+        if (field instanceof Region r) {
+            r.setMaxWidth(Double.MAX_VALUE);
+        }
         if (note != null) {
+            if (note instanceof Label l) {
+                l.setWrapText(true);
+            }
             g.add(note, 1, 1);
         }
         return g;
@@ -274,11 +303,13 @@ final class ReceiverPane extends BorderPane {
         String url = rtspUrlField.getText() == null ? "" : rtspUrlField.getText().trim();
         listenHint.setVisible(listen);
         listenHint.setManaged(listen);
-        listenHint.setText("Start this receiver first, then run on the sending side, for example:\n"
-                + "ffmpeg -f dshow -i video=\"Integrated Camera\" -an -c:v libx264 -preset ultrafast -tune zerolatency"
-                + " -pix_fmt yuv420p -f rtsp -rtsp_transport tcp " + url + "\n"
-                + "The host in the URL is the address this PC listens on (127.0.0.1 = this PC only; use 0.0.0.0 or the PC's IP "
-                + "to accept other PCs). One sender at a time; VLC cannot pull from here - tick Re-send to share it.");
+        listenHint.setText("Start this receiver first, then run on the sending side. \n"
+//                + ", for example:\n"
+//                + "ffmpeg -f dshow -i video=\"Integrated Camera\" -an -c:v libx264 -preset ultrafast -tune zerolatency"
+//                + " -pix_fmt yuv420p -f rtsp -rtsp_transport tcp " + url + "\n"
+//                + "The host in the URL is the address this PC listens on (127.0.0.1 = this PC only; use 0.0.0.0 or the PC's IP "
+//                + "to accept other PCs). One sender at a time; VLC cannot pull from here - tick Re-send to share it."
+        );
     }
 
     private void onProtocolChanged() {

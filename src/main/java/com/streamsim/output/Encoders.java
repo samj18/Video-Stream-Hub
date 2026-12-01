@@ -32,11 +32,12 @@ final class Encoders {
         FFmpegFrameRecorder create() throws IOException;
     }
 
-    private static final List<String> AUTO_H264 = List.of("libx264", "libopenh264", "h264_nvenc", "h264_qsv",
-            "h264_amf", "h264_videotoolbox", "h264_mf");
+    /** "Best available": hardware first (less CPU, lower delay), then software. A missing GPU just falls through. */
+    private static final List<String> AUTO_H264 = List.of("h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox",
+            "libx264", "libopenh264", "h264_mf");
 
     /**
-     * Opens the recorder with the chosen encoder. AUTO tries x264 first, then other H.264 encoders the FFmpeg
+     * Opens the recorder with the chosen encoder. AUTO tries the GPU encoders first, then x264 and the other H.264 encoders the FFmpeg
      * build has; an explicit choice is tried alone so a missing GPU / codec gives a clear error.
      *
      * @param format     muxer: "h264" (raw Annex-B for RTP), "mpegts" or "hls"

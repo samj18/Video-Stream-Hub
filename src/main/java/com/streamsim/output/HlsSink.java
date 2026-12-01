@@ -11,13 +11,14 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** HLS: 2 s MPEG-TS segments + playlist written to a temp directory and served over HTTP at /hls/index.m3u8. */
+/** HLS: 2 s MPEG-TS segments + playlist written to a temp directory and served over HTTP at /path/index.m3u8. */
 final class HlsSink implements OutputSink {
 
     private final OutputConfig cfg;
     private final OutputContext ctx;
     private Path dir;
     private HttpMediaServer http;
+    private HttpMediaServer.Mount mount;
     private FFmpegFrameRecorder recorder;
     private String encoderName = "?";
     private String url;
@@ -48,10 +49,15 @@ final class HlsSink implements OutputSink {
                 cfg.encoder(), fps, cfg.bitrateKbps(), mux);
         recorder = enc.recorder();
         encoderName = enc.name();
-        http = new HttpMediaServer(InetAddress.getByName(cfg.host()), cfg.port());
-        http.serveHls(dir);
-        http.start();
-        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/hls/index.m3u8";
+        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        try {
+            mount = http.mountHls(cfg.path(), dir);
+        } catch (RuntimeException e) {
+            ctx.servers().release(http);
+            http = null;
+            throw e;
+        }
+        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/" + cfg.path() + "/index.m3u8";
     }
 
     @Override
@@ -62,9 +68,9 @@ final class HlsSink implements OutputSink {
 
     @Override
     public OutputInfo info(double secs) {
-        long b = http == null ? 0 : http.bytesServed();
+        long b = mount == null ? 0 : mount.bytesServed();
         OutputInfo i = new OutputInfo(cfg.label(), url, null, (frames - lastFrames) / secs,
-                (b - lastBytes) * 8 / 1000.0 / secs, http == null ? 0 : http.activeRequests(),
+                (b - lastBytes) * 8 / 1000.0 / secs, mount == null ? 0 : mount.activeRequests(),
                 encoderName + " " + width + "x" + height + " (HLS)", null);
         lastFrames = frames;
         lastBytes = b;
@@ -75,7 +81,9 @@ final class HlsSink implements OutputSink {
     public void close() {
         Encoders.stop(recorder);
         if (http != null) {
-            http.close();
+            http.unmount(mount);
+            ctx.servers().release(http);
+            http = null;
         }
         Encoders.deleteTree(dir);
     }

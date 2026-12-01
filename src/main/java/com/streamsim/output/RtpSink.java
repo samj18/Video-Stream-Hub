@@ -51,9 +51,15 @@ final class RtpSink implements OutputSink {
         recorder = enc.recorder();
         encoderName = enc.name();
         if (rtspMode) {
-            rtsp = new RtspServer(stream, InetAddress.getByName(cfg.host()), cfg.port(), cfg.rtspPath());
-            rtsp.start();
-            url = "rtsp://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/" + cfg.rtspPath().replaceAll("^/+", "");
+            rtsp = ctx.servers().rtsp(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+            try {
+                rtsp.addStream(cfg.path(), stream);
+            } catch (RuntimeException e) {
+                ctx.servers().release(rtsp);
+                rtsp = null;
+                throw e;
+            }
+            url = "rtsp://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/" + OutputConfig.cleanPath(cfg.path());
         } else {
             udp = new UdpRtpOutput(InetAddress.getByName(cfg.host()), cfg.port());
             stream.addOutput(udp);
@@ -81,7 +87,7 @@ final class RtpSink implements OutputSink {
         long f = stream == null ? 0 : stream.framesSent();
         long b = stream == null ? 0 : stream.bytesSent();
         OutputInfo i = new OutputInfo(cfg.label(), url, sdp, (f - lastFrames) / secs, (b - lastBytes) * 8 / 1000.0 / secs,
-                rtsp != null ? rtsp.clientCount() : 1, encoderName + " " + width + "x" + height, null);
+                rtsp != null ? rtsp.clientCount(stream) : 1, encoderName + " " + width + "x" + height, null);
         lastFrames = f;
         lastBytes = b;
         return i;
@@ -93,7 +99,9 @@ final class RtpSink implements OutputSink {
             stream.closeAllOutputs();
         }
         if (rtsp != null) {
-            rtsp.close();
+            rtsp.removeStream(cfg.path());
+            ctx.servers().release(rtsp);
+            rtsp = null;
         }
         if (udp != null) {
             udp.close();

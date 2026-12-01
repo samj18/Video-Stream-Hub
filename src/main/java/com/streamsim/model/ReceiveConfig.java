@@ -20,4 +20,3 @@ public record ReceiveConfig(
         boolean autoReconnect,
         java.util.List<OutputConfig> relay) {
 }
-

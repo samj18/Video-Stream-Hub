@@ -20,14 +20,17 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.SplitPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.SpinnerValueFactory;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 
@@ -71,7 +74,7 @@ final class SenderPane extends BorderPane {
         this.session = session;
         this.manager = manager;
         this.devices = devices;
-        this.outputs = new OutputsEditor(devices, props, Ui.nextPortOffset(), Arrays.asList(OutputProtocol.values()));
+        this.outputs = new OutputsEditor(devices, props, Arrays.asList(OutputProtocol.values()));
 
         sourceBox.setValue(SourceType.WEBCAM);
         sourceBox.setOnAction(e -> onSourceChanged());
@@ -99,16 +102,24 @@ final class SenderPane extends BorderPane {
         GridPane form = new GridPane();
         form.setHgap(8);
         form.setVgap(8);
+        ColumnConstraints labelCol = new ColumnConstraints();
+        labelCol.setMinWidth(Region.USE_PREF_SIZE);
+        ColumnConstraints fieldCol = new ColumnConstraints();
+        fieldCol.setHgrow(Priority.ALWAYS);                // the right column follows the panel width
+        form.getColumnConstraints().addAll(labelCol, fieldCol);
         int r = 0;
         form.add(Ui.section("Video source (opened once, shared by all outputs)"), 0, r++, 2, 1);
         form.add(new Label("Source:"), 0, r);
         form.add(sourceBox, 1, r++);
+        deviceBox.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(deviceBox, Priority.ALWAYS);
         deviceRow = new HBox(8, deviceBox, refreshBtn);
         form.add(new Label("Device:"), 0, r);
         form.add(deviceRow, 1, r++);
         sizeRow = captureSizeField;
         form.add(new Label("Capture size:"), 0, r);
         form.add(sizeRow, 1, r++);
+        HBox.setHgrow(fileField, Priority.ALWAYS);
         fileRow = new HBox(8, fileField, browseBtn, loopBox);
         form.add(new Label("File / URL:"), 0, r);
         form.add(fileRow, 1, r++);
@@ -131,17 +142,21 @@ final class SenderPane extends BorderPane {
 
         ScrollPane left = new ScrollPane(form);
         left.setFitToWidth(true);
-        left.setPrefViewportWidth(560);
+        left.setMinWidth(320);
         left.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         form.setPadding(new Insets(0, 12, 0, 0));
 
         VBox right = new VBox(10, preview, new Separator(Orientation.HORIZONTAL), info, status);
         VBox.setVgrow(preview, Priority.ALWAYS);
 
+        // the divider can be dragged and both sides follow the window size
+        right.setMinWidth(260);
+        SplitPane split = new SplitPane(left, right);
+        split.setDividerPositions(0.46);
+        SplitPane.setResizableWithParent(left, true);
+        SplitPane.setResizableWithParent(right, true);
         setPadding(new Insets(12));
-        setLeft(left);
-        setCenter(right);
-        BorderPane.setMargin(right, new Insets(0, 0, 0, 16));
+        setCenter(split);
     }
 
     /** Called once the tab exists: fills the device list and a default output. */

@@ -16,6 +16,7 @@ final class WebRtcSink implements OutputSink {
     private final OutputContext ctx;
     private WebRtcHub hub;
     private HttpMediaServer http;
+    private HttpMediaServer.Mount mount;
     private byte[] y;
     private byte[] u;
     private byte[] v;
@@ -38,10 +39,15 @@ final class WebRtcSink implements OutputSink {
         u = new byte[w * h / 4];
         v = new byte[w * h / 4];
         hub = new WebRtcHub();                              // loads the native WebRTC library
-        http = new HttpMediaServer(InetAddress.getByName(cfg.host()), cfg.port());
-        http.enableWebRtc(hub);
-        http.start();
-        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/";
+        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        try {
+            mount = http.mountWebRtc(cfg.path(), hub);
+        } catch (RuntimeException e) {
+            ctx.servers().release(http);
+            http = null;
+            throw e;
+        }
+        url = "http://" + ctx.shownHost(cfg.host()) + ":" + cfg.port() + "/" + cfg.path();
     }
 
     @Override
@@ -66,7 +72,9 @@ final class WebRtcSink implements OutputSink {
     @Override
     public void close() {
         if (http != null) {
-            http.close();
+            http.unmount(mount);
+            ctx.servers().release(http);
+            http = null;
         }
         if (hub != null) {
             try {

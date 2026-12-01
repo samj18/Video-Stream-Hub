@@ -4,6 +4,7 @@ import com.streamsim.capture.DeviceService;
 import com.streamsim.capture.FramePixels;
 import com.streamsim.config.StreamSimProperties;
 import com.streamsim.model.OutputConfig;
+import com.streamsim.model.TcpUse;
 import com.streamsim.model.ReceiveConfig;
 import com.streamsim.model.ReceiveProtocol;
 import com.streamsim.net.SdpBuilder;
@@ -78,12 +79,12 @@ public final class ReceiverSession {
         if (isRunning()) {
             throw new IllegalStateException(name + " is already running");
         }
-        List<Integer> tcpPorts = new java.util.ArrayList<>(config.relay().stream().filter(OutputConfig::listensOnTcp)
-                .map(OutputConfig::port).collect(Collectors.toList()));
+        List<TcpUse> tcp = new java.util.ArrayList<>(config.relay().stream().map(OutputConfig::tcpUse)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toList()));
         if (config.protocol() == ReceiveProtocol.RTSP && config.rtspListen()) {
-            tcpPorts.add(rtspListenPort(config.url()));      // we are the RTSP server: this port must be free
+            tcp.add(new TcpUse(rtspListenPort(config.url()), TcpUse.LISTEN, rtspListenHost(config.url()), ""));  // we are the RTSP server: exclusive
         }
-        manager.claimTcpPorts(name, tcpPorts);
+        manager.claimTcp(name, tcp);
         try {
             worker = new Worker(config, listener);
             worker.start();
@@ -98,6 +99,16 @@ public final class ReceiverSession {
         try {
             int p = java.net.URI.create(url.trim()).getPort();
             return p > 0 ? p : 554;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("Not a valid RTSP URL: " + url);
+        }
+    }
+
+    /** The host in an rtsp:// URL (the address we listen on). */
+    static String rtspListenHost(String url) {
+        try {
+            String h = java.net.URI.create(url.trim()).getHost();
+            return h == null ? "0.0.0.0" : h;
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("Not a valid RTSP URL: " + url);
         }
@@ -254,7 +265,7 @@ public final class ReceiverSession {
             clearSeek();
             // a fresh relay group per connection: outputs are rebuilt after a reconnect
             OutputGroup relay = cfg.relay().isEmpty() ? null
-                    : new OutputGroup(cfg.relay(), new OutputContext(props, devices, null));
+                    : new OutputGroup(cfg.relay(), new OutputContext(props, devices, null, manager.servers()));
             try {
                 if (cfg.protocol() == ReceiveProtocol.WEBRTC) {
                     receiveWebRtc(relay);

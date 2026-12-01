@@ -12,7 +12,7 @@ JavaFX + Spring Boot desktop app. Open **as many senders and receivers as you li
         (one source per sender)         +--> RTP push      udp IP:5004  + SDP           (H.264)
                                         +--> UDP direct    udp://@:5004  MPEG-TS        (H.264 / H.265)
                                         +--> HLS           http://IP:8080/hls/index.m3u8 (H.264 / H.265)
-                                        +--> WebRTC        http://IP:8080/  (WHEP)       (libwebrtc)
+                                        +--> WebRTC        http://IP:8080/webrtc (WHEP)   (libwebrtc)
  video file (as is) ---------------------------> HTTP Range  http://IP:8080/video       (no re-encoding)
 
  receiver: RTSP / RTP / HTTP / HLS / UDP / any URL --FFmpeg decode--> preview --(optional)--> same outputs as above
@@ -32,9 +32,16 @@ Only download the natives of one OS (much smaller): `mvn -Djavacpp.platform=wind
 (`linux-x86_64`, `macosx-arm64`, `macosx-x86_64`).
 
 ## Tabs
+The layout follows the window: in the Sender tab the settings and the preview sit side by side with a draggable divider; in the Receiver tab the *Re-send* panel only appears (on the right, also with a divider) while *Re-send received video* is ticked. Buttons and labels never get cut off; rows wrap to the next line when there is not enough width.
 `+ Sender` and `+ Receiver` (top left) add a tab; closing a tab stops and removes that stream. Every tab is independent.
-New tabs suggest shifted default ports (8554 -> 8564 -> 8574 ..., 8080 -> 8090 ...) so several can run side by side.
-Two outputs can not listen on the same TCP port - the app tells you which one clashes when you press Start.
+Every new output, in every tab, starts with the **same default port and path** (RTSP 8554 `/live`, WebRTC / HLS / HTTP 8080
+`/webrtc`, `/hls`, `/video`, RTP / UDP 5004); edit them as you like.
+
+**Several URLs on one IP and port:** outputs of the same kind share one server when their **paths differ** - for example
+Sender 1 `rtsp://ip:8554/cam1` and Sender 2 `rtsp://ip:8554/cam2`, or a WebRTC `/webrtc`, an HLS `/hls` and a file
+`/video` all on port 8080. They must use the same bind IP. Two outputs with the same port and path, or an RTSP and a web
+output on the same port, can not coexist; the app tells you which one clashes when you press Start. Opening
+`http://ip:8080/` lists everything published on that port.
 
 ## Sender tab
 **Source (shared by all outputs of the tab)**
@@ -50,14 +57,14 @@ port, encoder and bitrate:
 
 | Protocol | Meaning |
 |---|---|
-| **RTSP** | The app is the server. *Bind IP* `0.0.0.0` (all NICs) or one local IP, port default 8554, path default `live`. Clients open `rtsp://<this-pc-ip>:8554/live` (UDP or TCP transport). H.264. |
+| **RTSP** | The app is the server. *Bind IP* `0.0.0.0` (all NICs) or one local IP, port default 8554, *Path* default `live` (may contain `/`, e.g. `cams/door`). Clients open `rtsp://<this-pc-ip>:8554/live` (UDP or TCP transport). H.264. |
 | **RTP** | Pushes UDP/RTP to *Destination IP : Port* (unicast or multicast e.g. 239.255.0.1). A plain RTP stream carries no description, so the app generates an **SDP** - *Save SDP file...* and open it in VLC. H.264. |
 | **UDP** | "Direct URL" streaming: MPEG-TS over UDP to *Destination IP : Port* (unicast or multicast). No SDP needed: receivers open `udp://@:5004`. H.264 or H.265. |
-| **HLS** | 2 s MPEG-TS segments + playlist served over HTTP: `http://<ip>:8080/hls/index.m3u8`. VLC, ffplay, Safari / iOS, and any browser through the page at `http://<ip>:8080/` (it loads hls.js from a CDN, so the viewer needs internet). Expect 4-8 s delay. H.264 or H.265. |
-| **WebRTC** | A web server (default 8080): open `http://<this-pc-ip>:8080/` in a browser. Signalling is **WHEP** (`POST /whep`). Up to 8 viewers; libwebrtc encodes per viewer, so encoder and bitrate are ignored. |
-| **HTTP** | Serves the sender's local video file **as is** (no re-encoding) at `http://<ip>:8080/video` with full **HTTP Range** support (`206`, `416`, `If-Range`, `HEAD`). Needs Source = Video file. |
+| **HLS** | 2 s MPEG-TS segments + playlist served over HTTP: `http://<ip>:8080/<path>/index.m3u8` (*Path* default `hls`). VLC, ffplay, Safari / iOS, and any browser through the page at `http://<ip>:8080/<path>/` (it loads hls.js from a CDN, so the viewer needs internet). Expect 4-8 s delay. H.264 or H.265. |
+| **WebRTC** | A web server (default 8080): open `http://<this-pc-ip>:8080/<path>` in a browser (*Path* default `webrtc`; `http://<ip>:8080/` also works when it is the only stream on that port). Signalling is **WHEP** (`POST /<path>/whep`). Up to 8 viewers; libwebrtc encodes per viewer, so encoder and bitrate are ignored. |
+| **HTTP** | Serves the sender's local video file **as is** (no re-encoding) at `http://<ip>:8080/<path>` (*Path* default `video`) with full **HTTP Range** support (`206`, `416`, `If-Range`, `HEAD`). Needs Source = Video file. |
 
-**Encoder** (per output): Automatic H.264 (x264, else a hardware encoder), x264, NVIDIA NVENC, Intel Quick Sync,
+**Encoder** (per output, default **Best available H.264**: it tries the GPU encoders first - NVENC, Quick Sync, AMF, VideoToolbox: little CPU, low delay - and falls back to x264 on the CPU; the encoder it really used is shown in the output list): x264, NVIDIA NVENC, Intel Quick Sync,
 AMD AMF, Apple VideoToolbox (H.264), x265 and NVENC (H.265). RTSP / RTP only list H.264 (their packetizer is H.264);
 H.265 is offered for UDP and HLS. A hardware encoder needs the matching GPU / driver - if it is missing the app tells you.
 
@@ -69,16 +76,22 @@ sender is streaming) and whenever you open a drop-down; your selection is kept.
 
 ### Watch it in VLC
 * **RTSP:** Media -> Open Network Stream -> `rtsp://<ip>:8554/live`
-* **UDP:** `udp://@:5004`   **HLS:** `http://<ip>:8080/hls/index.m3u8`   **HTTP file:** `http://<ip>:8080/video`
+* **UDP:** `udp://@:5004`   **HLS:** `http://<ip>:8080/hls/index.m3u8` (default path)   **HTTP file:** `http://<ip>:8080/video`
 * **RTP:** *Save SDP file...* in the app, copy `stream.sdp` to the receiving PC and open it with VLC
   (the SDP's `c=` address must be the receiving PC's IP, so set *Destination IP* to that PC before starting).
 
 ## Receiver tab
 Input:
 * **RTSP** - `rtsp://ip:port/path`, optional TCP transport.
+* **RTSP, wait for a sender to push** - tick *Wait for a sender to push to this URL*: the receiver becomes the RTSP server
+  and waits (one sender at a time, TCP or UDP, chosen by the sender). Start the receiver, then push from a terminal, e.g.
+  `ffmpeg -f dshow -i video="Integrated Camera" -an -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/cam`
+  with the same URL in the receiver. The host in the URL is the address it listens on (`127.0.0.1` = this PC only,
+  `0.0.0.0` = all NICs). Players such as VLC cannot pull from this mode; tick *Re-send* to share the stream as an RTSP output
+  on another port. When the sender stops, the receiver waits for the next one.
 * **RTP** - listens on a local UDP port (H.264, payload type 96).
 * **HTTP / file URL (Range, seekable)** - e.g. `http://ip:8080/video`. A player bar appears: **Pause/Play, -10 s, +10 s**, a seek slider and `mm:ss / mm:ss`. Needs a sender that serves a *file*.
-* **WebRTC (WHEP)** - e.g. `http://ip:8080/whep` (this app's WebRTC output, or any WHEP server such as MediaMTX). Video only.
+* **WebRTC (WHEP)** - e.g. `http://ip:8080/webrtc/whep` (this app's WebRTC output; the part before `/whep` is the output's path, or any WHEP server such as MediaMTX). Video only.
 * **HLS** - the `.m3u8` URL.   **UDP direct URL** - `udp://@:5004` (multicast `udp://@239.255.0.1:5004`).
 * **Any URL / SDP file** - anything FFmpeg opens.
 * Live RTSP / RTP / UDP / HLS / WebRTC cannot be seeked (live feed); only the HTTP file mode can go back and forward.
@@ -99,9 +112,9 @@ Two PCs: sender on PC-A, receiver (or VLC) on PC-B using PC-A's IP. Open the fir
 | Package | Purpose |
 |---|---|
 | `model` | `SenderConfig` (one source + `List<OutputConfig>`), `OutputConfig`, `ReceiveConfig` (+ relay outputs), enums |
-| `output` | `OutputSink` per protocol (`RtpSink`, `TsUdpSink`, `HlsSink`, `WebRtcSink`, `HttpFileSink`), `OutputGroup` (fan-out, failure isolation), `Encoders` |
-| `service` | `SessionManager` (creates sessions, TCP port claims), `SenderSession`, `ReceiverSession` (one worker thread each) |
-| `web` | `HttpMediaServer` (JDK `HttpServer`), `RangeFileResponder` (RFC 9110 ranges), WHEP endpoint, HLS files, viewer pages |
+| `output` | `OutputSink` per protocol (`RtpSink`, `TsUdpSink`, `HlsSink`, `WebRtcSink`, `HttpFileSink`), `OutputGroup` (fan-out, failure isolation), `Encoders`, `ServerHub` (one shared RTSP / HTTP server per IP and port) |
+| `service` | `SessionManager` (creates sessions, TCP port + path claims), `SenderSession`, `ReceiverSession` (one worker thread each) |
+| `web` | `HttpMediaServer` (JDK `HttpServer`, many paths per port), `RangeFileResponder` (RFC 9110 ranges), WHEP endpoint, HLS files, viewer pages |
 | `webrtc` | `WebRtcHub` (publish) and `WhepReceiver` (receive) - the only classes that use `webrtc-java` |
 | `net` | `H264RtpPacketizer` (RFC 6184), `RtspServer`, `UdpRtpOutput`, `TsUdpOutput`, `SdpBuilder`, `H264RtpStream` |
 | `capture` | `I420Converter`, `I420ToArgb`, `FramePixels`, `CaptureSourceFactory`, `DeviceService` (device + IP discovery) |

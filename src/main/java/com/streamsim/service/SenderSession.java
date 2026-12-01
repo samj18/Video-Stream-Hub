@@ -71,8 +71,8 @@ public final class SenderSession {
         if (config.outputs().isEmpty()) {
             throw new IllegalStateException("Add at least one output.");
         }
-        manager.claimTcpPorts(name, config.outputs().stream().filter(OutputConfig::listensOnTcp)
-                .map(OutputConfig::port).collect(Collectors.toList()));
+        manager.claimTcp(name, config.outputs().stream().map(OutputConfig::tcpUse)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toList()));
         try {
             worker = new Worker(config, listener);
             worker.start();
@@ -125,7 +125,7 @@ public final class SenderSession {
             OutputGroup group = null;
             FFmpegFrameGrabber grabber = null;
             try {
-                group = new OutputGroup(cfg.outputs(), new OutputContext(props, devices, cfg.filePath()));
+                group = new OutputGroup(cfg.outputs(), new OutputContext(props, devices, cfg.filePath(), manager.servers()));
                 if (!group.hasFrameSinks()) {
                     listener.onStatus("Starting...");
                     group.openFileOutputs();

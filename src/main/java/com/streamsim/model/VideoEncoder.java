@@ -1,11 +1,12 @@
 package com.streamsim.model;
 
 /**
- * Encoders the user can pick. {@code ffmpegName} null = automatic (first working H.264 encoder).
+ * Encoders the user can pick. {@code ffmpegName} null = best available: the first working H.264 encoder, GPU encoders
+ * (NVENC, Quick Sync, AMF, VideoToolbox: little CPU, low delay) before the CPU ones (x264).
  * RTSP / RTP can only carry H.264 (the RTP packetizer is RFC 6184); UDP (MPEG-TS) and HLS also take H.265.
  */
 public enum VideoEncoder {
-    AUTO("Automatic H.264 (x264, else hardware)", null, Codec.H264),
+    AUTO("Best available H.264 (GPU if present, else CPU)", null, Codec.H264),
     X264("H.264 - x264 (software, most compatible)", "libx264", Codec.H264),
     NVENC_H264("H.264 - NVIDIA NVENC (GPU)", "h264_nvenc", Codec.H264),
     QSV_H264("H.264 - Intel Quick Sync (GPU)", "h264_qsv", Codec.H264),

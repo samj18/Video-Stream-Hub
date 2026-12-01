@@ -27,8 +27,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A small RTSP server (RFC 2326) that serves ONE H.264 stream to any number of clients
- * (VLC, ffplay, another instance of this app, ...). Supports RTP over UDP and RTP over TCP (interleaved).
+ * A small RTSP server (RFC 2326). Any number of H.264 streams can be published on one port, each under its own
+ * path, and each is served to any number of clients (VLC, ffplay, another instance of this app, ...).
+ * Supports RTP over UDP and RTP over TCP (interleaved).
  *
  * URL: rtsp://&lt;ip&gt;:&lt;port&gt;/&lt;path&gt;
  */
@@ -38,10 +39,9 @@ public final class RtspServer implements AutoCloseable {
     private static final Pattern CLIENT_PORT = Pattern.compile("client_port=(\\d+)(?:-(\\d+))?");
     private static final AtomicInteger THREAD_ID = new AtomicInteger();
 
-    private final H264RtpStream stream;
+    private final Map<String, H264RtpStream> streams = new ConcurrentHashMap<>();   // path (no slashes at the ends) -> stream
     private final InetAddress bindAddress;
     private final int port;
-    private final String path;          // without leading/trailing slash
     private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
     private final SecureRandom random = new SecureRandom();
 
@@ -49,18 +49,72 @@ public final class RtspServer implements AutoCloseable {
     private ServerSocket serverSocket;
     private DatagramSocket udpSocket;   // shared sender for all UDP clients (its port is the RTSP "server_port")
 
-    public RtspServer(H264RtpStream stream, InetAddress bindAddress, int port, String path) {
-        this.stream = stream;
+    public RtspServer(InetAddress bindAddress, int port) {
         this.bindAddress = bindAddress;
         this.port = port;
-        String p = path == null ? "live" : path.trim();
+    }
+
+    private static String clean(String path) {
+        String p = path == null ? "" : path.trim();
         while (p.startsWith("/")) {
             p = p.substring(1);
         }
         while (p.endsWith("/")) {
             p = p.substring(0, p.length() - 1);
         }
-        this.path = p;
+        return p;
+    }
+
+    /** Publishes a stream at rtsp://ip:port/path. @throws IllegalStateException when the path is taken */
+    public void addStream(String path, H264RtpStream stream) {
+        String p = clean(path);
+        if (p.isEmpty()) {
+            throw new IllegalArgumentException("The RTSP path is empty");
+        }
+        if (streams.putIfAbsent(p, stream) != null) {
+            throw new IllegalStateException("RTSP path /" + p + " is already published on port " + port);
+        }
+    }
+
+    /** Stops publishing the path and disconnects the clients that were watching it. */
+    public void removeStream(String path) {
+        H264RtpStream st = streams.remove(clean(path));
+        if (st != null) {
+            for (Connection c : new ArrayList<>(connections)) {
+                if (c.stream == st) {
+                    c.close();
+                }
+            }
+        }
+    }
+
+    public boolean isEmpty() {
+        return streams.isEmpty();
+    }
+
+    /** The stream whose path is the start of this request URI (longest match), or null. */
+    private H264RtpStream findStream(String uri) {
+        String p = uri;
+        int scheme = p.indexOf("://");
+        if (scheme >= 0) {
+            int slash = p.indexOf('/', scheme + 3);
+            p = slash >= 0 ? p.substring(slash) : "/";
+        }
+        int q = p.indexOf('?');
+        if (q >= 0) {
+            p = p.substring(0, q);
+        }
+        p = clean(p);
+        H264RtpStream best = null;
+        int bestLen = -1;
+        for (Map.Entry<String, H264RtpStream> e : streams.entrySet()) {
+            String k = e.getKey();
+            if ((p.equals(k) || p.startsWith(k + "/")) && k.length() > bestLen) {
+                best = e.getValue();
+                bestLen = k.length();
+            }
+        }
+        return best;
     }
 
     public void start() throws IOException {
@@ -73,10 +127,11 @@ public final class RtspServer implements AutoCloseable {
         t.start();
     }
 
-    public int clientCount() {
+    /** Clients currently playing this stream. */
+    public int clientCount(H264RtpStream stream) {
         int n = 0;
         for (Connection c : connections) {
-            if (c.playing) {
+            if (c.playing && c.stream == stream) {
                 n++;
             }
         }
@@ -133,6 +188,7 @@ public final class RtspServer implements AutoCloseable {
         private final BlockingQueue<List<byte[]>> queue = new ArrayBlockingQueue<>(120);
         private final String sessionId = Long.toHexString(random.nextLong() & 0x7FFFFFFFFFFFL);
 
+        private volatile H264RtpStream stream;        // chosen by DESCRIBE / SETUP from the URL path
         private volatile boolean playing;
         private volatile boolean waitingForKeyFrame = true;
         private volatile boolean closed;
@@ -220,22 +276,24 @@ public final class RtspServer implements AutoCloseable {
                 case "OPTIONS" -> reply(cseq, 200, "OK",
                         "Public: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER, SET_PARAMETER\r\n", null);
                 case "DESCRIBE" -> {
-                    if (!pathMatches(uri)) {
+                    H264RtpStream st = findStream(uri);
+                    if (st == null) {
                         reply(cseq, 404, "Not Found", "", null);
                         return;
                     }
-                    if (!stream.awaitParameterSets(8000)) {
+                    stream = st;
+                    if (!st.awaitParameterSets(8000)) {
                         reply(cseq, 503, "Service Unavailable", "", null);
                         return;
                     }
                     String base = uri.endsWith("/") ? uri : uri + "/";
-                    String sdp = SdpBuilder.forRtsp(stream.fmtp(), socket.getLocalAddress().getHostAddress());
+                    String sdp = SdpBuilder.forRtsp(st.fmtp(), socket.getLocalAddress().getHostAddress());
                     reply(cseq, 200, "OK",
                             "Content-Base: " + base + "\r\nContent-Type: application/sdp\r\n", sdp);
                 }
-                case "SETUP" -> setup(cseq, h);
+                case "SETUP" -> setup(cseq, uri, h);
                 case "PLAY" -> {
-                    if (udpAddress == null && !tcp) {
+                    if (stream == null || (udpAddress == null && !tcp)) {
                         reply(cseq, 455, "Method Not Valid In This State", "", null);
                         return;
                     }
@@ -257,20 +315,13 @@ public final class RtspServer implements AutoCloseable {
             }
         }
 
-        private boolean pathMatches(String uri) {
-            String p = uri;
-            int scheme = p.indexOf("://");
-            if (scheme >= 0) {
-                int slash = p.indexOf('/', scheme + 3);
-                p = slash >= 0 ? p.substring(slash) : "/";
+        private void setup(String cseq, String uri, Map<String, String> h) throws IOException {
+            H264RtpStream st = findStream(uri);
+            if (st == null) {
+                reply(cseq, 404, "Not Found", "", null);
+                return;
             }
-            while (p.startsWith("/")) {
-                p = p.substring(1);
-            }
-            return p.equals(path) || p.startsWith(path + "/");
-        }
-
-        private void setup(String cseq, Map<String, String> h) throws IOException {
+            stream = st;
             String transport = h.getOrDefault("transport", "");
             String lower = transport.toLowerCase(Locale.ROOT);
             if (lower.contains("multicast")) {
@@ -311,7 +362,10 @@ public final class RtspServer implements AutoCloseable {
             }
             waitingForKeyFrame = true;
             playing = true;
-            stream.addOutput(this);
+            H264RtpStream st = stream;
+            if (st != null) {
+                st.addOutput(this);
+            }
         }
 
         private void reply(String cseq, int code, String text, String extraHeaders, String body) throws IOException {
@@ -394,7 +448,10 @@ public final class RtspServer implements AutoCloseable {
             }
             closed = true;
             playing = false;
-            stream.removeOutput(this);
+            H264RtpStream st = stream;
+            if (st != null) {
+                st.removeOutput(this);
+            }
             connections.remove(this);
             try {
                 socket.close();
