@@ -52,7 +52,7 @@ jobs:
           mkdir build-icons
           python - <<'EOF'
           from PIL import Image
-          im = Image.open("src/main/resources/VideoStreamHubLogo.jpg").convert("RGBA")
+          im = Image.open("src/main/resources/VideoStreamHubLogo.PNG").convert("RGBA")
           s = max(im.size)
           sq = Image.new("RGBA", (s, s), (0, 0, 0, 0))
           sq.paste(im, ((s - im.width) // 2, (s - im.height) // 2))
