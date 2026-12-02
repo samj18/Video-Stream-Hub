@@ -17,7 +17,7 @@ jobs:
             type: exe
             platform: windows-x86_64
             icon: build-icons/icon.ico
-            extra: --win-shortcut --win-menu --win-dir-chooser
+            extra: --win-shortcut --win-menu --win-dir-chooser --win-upgrade-uuid 3f6b2c1e-8a47-4d59-9b0e-5c2a7d1e4f90
           - os: macos-latest
             type: dmg
             platform: macosx-arm64
@@ -27,14 +27,14 @@ jobs:
             type: deb
             platform: linux-x86_64
             icon: build-icons/icon.png
-            extra: --linux-shortcut
+            extra: --linux-shortcut --linux-package-name stream-hub
 
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -44,12 +44,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Turn the JPG logo into .ico (Windows), .icns (Mac) and .png (Linux)
+      # Turn the PNG logo into .ico (Windows), .icns (Mac) and .png (Linux)
       - name: Make icons from logo
         shell: bash
         run: |
           pip install pillow
-          mkdir build-icons
+          mkdir -p build-icons
           python - <<'EOF'
           from PIL import Image
           im = Image.open("src/main/resources/VideoStreamHubLogo.png").convert("RGBA")
@@ -83,12 +83,13 @@ jobs:
           cp target/*.jar dist-input/
           rm -f dist-input/*.original
           echo "JAR_NAME=$(ls dist-input)" >> $GITHUB_ENV
-          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=${VERSION%%-*}" >> $GITHUB_ENV
 
       - name: Run jpackage
         shell: bash
         run: |
-          jpackage --input dist-input --name Stream Hub \
+          jpackage --input dist-input --name "Stream Hub" \
             --main-jar "$JAR_NAME" \
             --type ${{ matrix.type }} \
             --app-version "$VERSION" \
