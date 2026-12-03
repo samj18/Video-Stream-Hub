@@ -10,7 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Shares listening servers between outputs: every output that wants an RTSP / HTTP server on the same IP and port
+ * Shares listening servers between outputs: every output that wants an RTSP / HTTP server on the same port
  * gets the SAME server and only adds its own path, so one address can publish several different URLs
  * (rtsp://ip:8554/cam1, rtsp://ip:8554/cam2, http://ip:8080/hls/index.m3u8 ...). A server is opened for its first user
  * and closed after its last one released it. One hub serves the whole application, all senders and receivers.
@@ -29,8 +29,9 @@ public final class ServerHub implements AutoCloseable {
     private final Map<String, Shared<RtspServer>> rtsp = new HashMap<>();
     private final Map<String, Shared<HttpMediaServer>> http = new HashMap<>();
 
+    /** One server per TCP port: a second output on the port joins it (the port claim has checked the IPs fit). */
     private static String key(InetAddress bind, int port) {
-        return bind.getHostAddress() + ":" + port;
+        return String.valueOf(port);
     }
 
     /** The RTSP server on this address, opened if needed. Give it back with {@link #release(RtspServer)}. */

@@ -28,11 +28,40 @@ public record OutputConfig(
 
     /** The claim this output puts on a TCP port, or null for RTP / UDP (they only send). */
     public TcpUse tcpUse() {
+        return tcpUse(host);
+    }
+
+    /** Same, for the IP the server is really opened on (see {@link #bindHosts}). */
+    public TcpUse tcpUse(String bindHost) {
         return switch (protocol) {
-            case RTSP -> new TcpUse(port, TcpUse.RTSP, host, path);
-            case WEBRTC, HLS, HTTP -> new TcpUse(port, TcpUse.HTTP, host, path);
+            case RTSP -> new TcpUse(port, TcpUse.RTSP, bindHost, path);
+            case WEBRTC, HLS, HTTP -> new TcpUse(port, TcpUse.HTTP, bindHost, path);
             case RTP, UDP -> null;
         };
+    }
+
+    /**
+     * The IP each shared TCP port is opened on. Outputs that share a port share ONE server, so they need one IP:
+     * when one asks for 0.0.0.0 (all network cards) and another for a single IP (127.0.0.1), the server opens on
+     * 0.0.0.0, which also answers on 127.0.0.1. Ports whose outputs name different single IPs are left out (the
+     * port claim then reports the clash). Address shown to the user stays what each output chose.
+     */
+    public static java.util.Map<Integer, String> bindHosts(java.util.List<OutputConfig> outputs) {
+        java.util.Map<Integer, java.util.Set<String>> hosts = new java.util.HashMap<>();
+        for (OutputConfig o : outputs) {
+            if (o.tcpUse() != null) {
+                hosts.computeIfAbsent(o.port(), k -> new java.util.TreeSet<>()).add(o.host());
+            }
+        }
+        java.util.Map<Integer, String> result = new java.util.HashMap<>();
+        hosts.forEach((port, set) -> {
+            if (set.size() == 1) {
+                result.put(port, set.iterator().next());
+            } else if (set.contains("0.0.0.0")) {
+                result.put(port, "0.0.0.0");
+            }
+        });
+        return result;
     }
 
     /** Trims blanks and slashes at both ends ("/live/" becomes "live"). */

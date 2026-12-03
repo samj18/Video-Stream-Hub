@@ -79,7 +79,9 @@ public final class ReceiverSession {
         if (isRunning()) {
             throw new IllegalStateException(name + " is already running");
         }
-        List<TcpUse> tcp = new java.util.ArrayList<>(config.relay().stream().map(OutputConfig::tcpUse)
+        java.util.Map<Integer, String> binds = OutputConfig.bindHosts(config.relay());
+        List<TcpUse> tcp = new java.util.ArrayList<>(config.relay().stream()
+                .map(o -> o.tcpUse(binds.getOrDefault(o.port(), o.host())))
                 .filter(java.util.Objects::nonNull).collect(Collectors.toList()));
         if (config.protocol() == ReceiveProtocol.RTSP && config.rtspListen()) {
             tcp.add(new TcpUse(rtspListenPort(config.url()), TcpUse.LISTEN, rtspListenHost(config.url()), ""));  // we are the RTSP server: exclusive
@@ -265,7 +267,7 @@ public final class ReceiverSession {
             clearSeek();
             // a fresh relay group per connection: outputs are rebuilt after a reconnect
             OutputGroup relay = cfg.relay().isEmpty() ? null
-                    : new OutputGroup(cfg.relay(), new OutputContext(props, devices, null, manager.servers()));
+                    : new OutputGroup(cfg.relay(), new OutputContext(props, devices, null, manager.servers(), OutputConfig.bindHosts(cfg.relay())));
             try {
                 if (cfg.protocol() == ReceiveProtocol.WEBRTC) {
                     receiveWebRtc(relay);

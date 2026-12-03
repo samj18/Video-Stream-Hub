@@ -49,7 +49,7 @@ final class HlsSink implements OutputSink {
                 cfg.encoder(), fps, cfg.bitrateKbps(), mux);
         recorder = enc.recorder();
         encoderName = enc.name();
-        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        http = ctx.servers().http(InetAddress.getByName(ctx.bindFor(cfg)), cfg.port());   // shared with other outputs on this port
         try {
             mount = http.mountHls(cfg.path(), dir);
         } catch (RuntimeException e) {

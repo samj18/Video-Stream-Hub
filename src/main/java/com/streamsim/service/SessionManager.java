@@ -31,7 +31,7 @@ public class SessionManager {
     /** Who uses a TCP port: one kind of server on one IP, with the path each user publishes. */
     private static final class PortUse {
         final String kind;
-        final String host;
+        String host;
         final Map<String, String> paths = new HashMap<>();     // path -> owner
 
         PortUse(String kind, String host) {
@@ -103,10 +103,16 @@ public class SessionManager {
             } else if (!pu.kind.equals(u.kind()) || TcpUse.LISTEN.equals(u.kind())) {
                 throw new IllegalStateException("TCP port " + u.port() + " is already used by " + pu.describe() + " ("
                         + String.join(", ", new java.util.TreeSet<>(pu.paths.values())) + "). Choose another port.");
-            } else if (!pu.host.equals(u.host())) {
-                throw new IllegalStateException("TCP port " + u.port() + " is already open on " + pu.host + " by "
-                        + String.join(", ", new java.util.TreeSet<>(pu.paths.values())) + ". Use the same IP (" + pu.host
-                        + ") for outputs that share a port, or choose another port.");
+            } else if (!pu.host.equals(u.host()) && !"0.0.0.0".equals(pu.host)) {
+                // an already open 0.0.0.0 server also answers on any single IP; a narrower one cannot be widened
+                if ("0.0.0.0".equals(u.host()) && pu.paths.values().stream().allMatch(owner::equals)) {
+                    pu.host = u.host();                           // opened by this very request: just open it wide
+                } else {
+                    String who = String.join(", ", new java.util.TreeSet<>(pu.paths.values()));
+                    throw new IllegalStateException("TCP port " + u.port() + " is already open only on " + pu.host + " by " + who
+                            + ". Set the Bind IP of this output to " + pu.host + " as well, stop " + who
+                            + ", or choose another port.");
+                }
             }
             String other = pu.paths.putIfAbsent(u.path(), owner);
             if (other != null) {

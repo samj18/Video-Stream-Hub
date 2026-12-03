@@ -39,7 +39,7 @@ final class WebRtcSink implements OutputSink {
         u = new byte[w * h / 4];
         v = new byte[w * h / 4];
         hub = new WebRtcHub();                              // loads the native WebRTC library
-        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        http = ctx.servers().http(InetAddress.getByName(ctx.bindFor(cfg)), cfg.port());   // shared with other outputs on this port
         try {
             mount = http.mountWebRtc(cfg.path(), hub);
         } catch (RuntimeException e) {

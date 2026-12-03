@@ -51,7 +51,7 @@ final class RtpSink implements OutputSink {
         recorder = enc.recorder();
         encoderName = enc.name();
         if (rtspMode) {
-            rtsp = ctx.servers().rtsp(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+            rtsp = ctx.servers().rtsp(InetAddress.getByName(ctx.bindFor(cfg)), cfg.port());   // shared with other outputs on this port
             try {
                 rtsp.addStream(cfg.path(), stream);
             } catch (RuntimeException e) {

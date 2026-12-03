@@ -40,7 +40,7 @@ final class HttpFileSink implements OutputSink {
         if (!Files.isRegularFile(file)) {
             throw new IOException("HTTP output needs a local file (not a URL): " + file);
         }
-        http = ctx.servers().http(InetAddress.getByName(cfg.host()), cfg.port());   // shared with other outputs on this port
+        http = ctx.servers().http(InetAddress.getByName(ctx.bindFor(cfg)), cfg.port());   // shared with other outputs on this port
         try {
             mount = http.mountFile(cfg.path(), file);
         } catch (RuntimeException e) {
